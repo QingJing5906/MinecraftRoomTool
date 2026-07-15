@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 我的世界基岩版 - 自动广播命令行工具
-交互式配置，配置文件管理（增删改），窗口选择
+支持配置管理，窗口选择，Ctrl+Alt+Q 热键退出
 """
 
 import os
@@ -14,6 +14,7 @@ import ctypes
 from ctypes import wintypes
 import pyperclip
 import pygetwindow as gw
+import keyboard  # 用于热键监听
 
 # ========== 免责声明 ==========
 def show_disclaimer():
@@ -21,7 +22,7 @@ def show_disclaimer():
     print("⚠️  免责声明".center(60))
     print("=" * 60)
     print("本工具通过模拟键盘输入实现自动发送聊天消息。")
-    print("使用本工具可能违反《我的世界》用户协议及游戏规定。")
+    print("使用本工具可能违反《我的世界》用户协议及网易游戏规定。")
     print("使用者需自行承担一切后果（包括但不限于账号封禁）。")
     print("作者不承担任何因使用本工具引起的法律责任。")
     print("=" * 60)
@@ -39,6 +40,8 @@ user32.SetForegroundWindow.argtypes = [wintypes.HWND]
 user32.SetForegroundWindow.restype = wintypes.BOOL
 user32.ShowWindow.argtypes = [wintypes.HWND, wintypes.INT]
 user32.ShowWindow.restype = wintypes.BOOL
+user32.GetForegroundWindow.argtypes = []
+user32.GetForegroundWindow.restype = wintypes.HWND
 
 SW_RESTORE = 9
 INPUT_KEYBOARD = 1
@@ -63,49 +66,61 @@ class INPUT(ctypes.Structure):
 user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
 user32.SendInput.restype = wintypes.UINT
 
-def send_key(vk_code):
-    inputs = (INPUT * 2)()
+def send_key(vk_code, press=True):
+    """模拟按键按下或释放"""
+    inputs = (INPUT * 1)()
     inputs[0].type = INPUT_KEYBOARD
     inputs[0].union.ki.wVk = vk_code
-    inputs[0].union.ki.dwFlags = KEYEVENTF_KEYDOWN
-    inputs[1].type = INPUT_KEYBOARD
-    inputs[1].union.ki.wVk = vk_code
-    inputs[1].union.ki.dwFlags = KEYEVENTF_KEYUP
-    user32.SendInput(2, inputs, ctypes.sizeof(INPUT))
+    inputs[0].union.ki.dwFlags = KEYEVENTF_KEYDOWN if press else KEYEVENTF_KEYUP
+    user32.SendInput(1, inputs, ctypes.sizeof(INPUT))
 
-def send_ctrl_v():
-    inputs = (INPUT * 4)()
-    inputs[0].type = INPUT_KEYBOARD
-    inputs[0].union.ki.wVk = 0x11  # Ctrl
-    inputs[0].union.ki.dwFlags = KEYEVENTF_KEYDOWN
-    inputs[1].type = INPUT_KEYBOARD
-    inputs[1].union.ki.wVk = 0x56  # V
-    inputs[1].union.ki.dwFlags = KEYEVENTF_KEYDOWN
-    inputs[2].type = INPUT_KEYBOARD
-    inputs[2].union.ki.wVk = 0x56
-    inputs[2].union.ki.dwFlags = KEYEVENTF_KEYUP
-    inputs[3].type = INPUT_KEYBOARD
-    inputs[3].union.ki.wVk = 0x11
-    inputs[3].union.ki.dwFlags = KEYEVENTF_KEYUP
-    user32.SendInput(4, inputs, ctypes.sizeof(INPUT))
+def send_ctrl_v(turbo=False):
+    """模拟 Ctrl+V，turbo=True 时无内部延迟"""
+    send_key(0x11, True)   # Ctrl 按下
+    if not turbo: time.sleep(0.02)
+    send_key(0x56, True)   # V 按下
+    if not turbo: time.sleep(0.02)
+    send_key(0x56, False)  # V 释放
+    if not turbo: time.sleep(0.02)
+    send_key(0x11, False)  # Ctrl 释放
+    if not turbo: time.sleep(0.02)
 
-# ========== 核心发送函数（不激活窗口） ==========
+def activate_window(hwnd):
+    if not hwnd:
+        return False
+    user32.ShowWindow(hwnd, SW_RESTORE)
+    user32.SetForegroundWindow(hwnd)
+    time.sleep(0.1)
+    return True
+
+def is_window_foreground(hwnd):
+    return user32.GetForegroundWindow() == hwnd
+
+# ========== 核心发送函数 ==========
 def send_message(msg, open_chat_each=True, turbo=False):
     try:
         pyperclip.copy(msg)
-        if not turbo: time.sleep(0.01)
+        if not turbo: time.sleep(0.05)
+
         if open_chat_each:
-            send_key(ord('T'))
-            if not turbo: time.sleep(0.02)
-        send_ctrl_v()
-        if not turbo: time.sleep(0.01)
-        send_key(0x0D)  # Enter
+            send_key(ord('T'), True)
+            if not turbo: time.sleep(0.05)
+            send_key(ord('T'), False)
+            if not turbo: time.sleep(0.05)
+
+        send_ctrl_v(turbo)  # 传递 turbo 参数
+
+        send_key(0x0D, True)   # Enter 按下
+        if not turbo: time.sleep(0.02)
+        send_key(0x0D, False)  # Enter 释放
+        if not turbo: time.sleep(0.02)
+
         return True
     except Exception as e:
         print(f"[错误] 发送失败: {e}")
         return False
 
-# ========== 配置管理 ==========
+# ========== 配置管理（保持不变） ==========
 PROFILES_DIR = "profiles"
 
 def ensure_profiles_dir():
@@ -313,7 +328,6 @@ def load_or_create_messages():
     if not msgs:
         print("[提示] 未输入任何消息，将使用默认示例消息。")
         msgs = ["§6[公告] 欢迎来到服务器！", "§a[通知] 祝大家游戏愉快！"]
-    # 显示并询问保存
     print("\n当前消息列表：")
     for i, msg in enumerate(msgs, 1):
         print(f"  {i}. {msg}")
@@ -391,13 +405,41 @@ def select_window():
         except:
             print("请输入有效数字。")
 
-def broadcast_loop(messages, interval_min, interval_max, open_chat_each=True, turbo=False):
+# ========== 全局停止标志 ==========
+stop_flag = False
+
+def on_hotkey():
+    global stop_flag
+    stop_flag = True
+    print("\n[热键] 检测到 Ctrl+Alt+Q，正在停止...")
+
+def broadcast_loop(messages, selected_window, interval_min, interval_max,
+                   open_chat_each=True, turbo=False, auto_activate=False):
+    global stop_flag
     print("\n🚀 开始广播！")
-    print("⚠️  请确保游戏窗口处于前台（手动点击激活），否则消息可能发送到其他窗口。")
-    print("按 Ctrl+C 停止。")
+    if not auto_activate:
+        print("⚠️  请确保游戏窗口处于前台（手动点击激活），否则消息可能发送到其他窗口。")
+    else:
+        print("🔄 自动激活窗口已启用。")
+    print("按 Ctrl+Alt+Q 可随时停止广播。")
+
+    keyboard.add_hotkey('ctrl+alt+q', on_hotkey)
+    print("[热键] Ctrl+Alt+Q 已注册")
+
     idx = 0
     try:
-        while True:
+        while not stop_flag:
+            if not auto_activate:
+                if not is_window_foreground(selected_window._hWnd):
+                    print("[提示] 当前前台窗口不是目标窗口，请手动点击游戏窗口使其激活，等待2秒...")
+                    time.sleep(2)
+                    continue
+            else:
+                if not activate_window(selected_window._hWnd):
+                    print("[警告] 激活窗口失败，等待2秒...")
+                    time.sleep(2)
+                    continue
+
             msg = messages[idx % len(messages)]
             idx += 1
 
@@ -412,11 +454,14 @@ def broadcast_loop(messages, interval_min, interval_max, open_chat_each=True, tu
             wait = random.uniform(interval_min, interval_max)
             print(f"[等待] 下次发送将在 {wait:.1f} 秒后")
             remain = wait
-            while remain > 0:
+            while remain > 0 and not stop_flag:
                 time.sleep(min(0.5, remain))
                 remain -= 0.5
     except KeyboardInterrupt:
         print("\n[停止] 用户中断，程序退出。")
+    finally:
+        keyboard.remove_hotkey('ctrl+alt+q')
+        print("[热键] 已注销 Ctrl+Alt+Q")
 
 # ========== 主菜单 ==========
 def main():
@@ -434,7 +479,6 @@ def main():
         if choice == '1':
             config_menu()
         elif choice == '2':
-            # 开始广播流程
             messages, _ = load_or_create_messages()
             if not messages:
                 print("[错误] 没有消息，无法开始广播。")
@@ -445,18 +489,20 @@ def main():
 
             turbo = input("是否开启极速模式（移除内部延迟，风险较高）？(y/n，默认n): ").strip().lower() == 'y'
 
+            auto_activate = input("是否启用自动激活窗口（尝试将窗口置前）？(y/n，默认n): ").strip().lower() == 'y'
+
             interval_min, interval_max = get_interval()
 
             selected_window = select_window()
             print(f"已选择窗口: {selected_window.title}")
 
-            # 现在询问开始延迟（放在最后）
             delay = get_delay()
             if delay > 0:
-                print(f"等待 {delay} 秒后开始...")
+                print(f"等待 {delay} 秒后开始... (按 Ctrl+C 或 Ctrl+Alt+Q 取消)")
                 time.sleep(delay)
 
-            broadcast_loop(messages, interval_min, interval_max, open_chat_each, turbo)
+            broadcast_loop(messages, selected_window, interval_min, interval_max,
+                           open_chat_each, turbo, auto_activate)
         elif choice == '3':
             print("退出程序。")
             break
@@ -464,4 +510,4 @@ def main():
             print("[错误] 无效选项，请重新输入。")
 
 if __name__ == "__main__":
-    main()
+    main() 
