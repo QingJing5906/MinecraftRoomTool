@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 我的世界基岩版 - 自动广播命令行工具
-支持配置管理，窗口选择，Ctrl+Alt+Q 热键退出
+基于 pyautogui + keyboard，支持配置文件管理，窗口选择，Ctrl+Alt+Q 热键退出
 """
 
 import os
@@ -10,11 +10,10 @@ import sys
 import json
 import time
 import random
-import ctypes
-from ctypes import wintypes
+import pyautogui
+import keyboard
 import pyperclip
 import pygetwindow as gw
-import keyboard  # 用于热键监听
 
 # ========== 免责声明 ==========
 def show_disclaimer():
@@ -32,95 +31,7 @@ def show_disclaimer():
         print("已退出。")
         sys.exit(0)
 
-# ========== Windows API 定义 ==========
-user32 = ctypes.windll.user32
-user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
-user32.FindWindowW.restype = wintypes.HWND
-user32.SetForegroundWindow.argtypes = [wintypes.HWND]
-user32.SetForegroundWindow.restype = wintypes.BOOL
-user32.ShowWindow.argtypes = [wintypes.HWND, wintypes.INT]
-user32.ShowWindow.restype = wintypes.BOOL
-user32.GetForegroundWindow.argtypes = []
-user32.GetForegroundWindow.restype = wintypes.HWND
-
-SW_RESTORE = 9
-INPUT_KEYBOARD = 1
-KEYEVENTF_KEYDOWN = 0x0000
-KEYEVENTF_KEYUP = 0x0002
-
-class KEYBDINPUT(ctypes.Structure):
-    _fields_ = [
-        ("wVk", wintypes.WORD),
-        ("wScan", wintypes.WORD),
-        ("dwFlags", wintypes.DWORD),
-        ("time", wintypes.DWORD),
-        ("dwExtraInfo", ctypes.c_void_p)
-    ]
-
-class INPUT_UNION(ctypes.Union):
-    _fields_ = [("ki", KEYBDINPUT)]
-
-class INPUT(ctypes.Structure):
-    _fields_ = [("type", wintypes.DWORD), ("union", INPUT_UNION)]
-
-user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
-user32.SendInput.restype = wintypes.UINT
-
-def send_key(vk_code, press=True):
-    """模拟按键按下或释放"""
-    inputs = (INPUT * 1)()
-    inputs[0].type = INPUT_KEYBOARD
-    inputs[0].union.ki.wVk = vk_code
-    inputs[0].union.ki.dwFlags = KEYEVENTF_KEYDOWN if press else KEYEVENTF_KEYUP
-    user32.SendInput(1, inputs, ctypes.sizeof(INPUT))
-
-def send_ctrl_v(turbo=False):
-    """模拟 Ctrl+V，turbo=True 时无内部延迟"""
-    send_key(0x11, True)   # Ctrl 按下
-    if not turbo: time.sleep(0.02)
-    send_key(0x56, True)   # V 按下
-    if not turbo: time.sleep(0.02)
-    send_key(0x56, False)  # V 释放
-    if not turbo: time.sleep(0.02)
-    send_key(0x11, False)  # Ctrl 释放
-    if not turbo: time.sleep(0.02)
-
-def activate_window(hwnd):
-    if not hwnd:
-        return False
-    user32.ShowWindow(hwnd, SW_RESTORE)
-    user32.SetForegroundWindow(hwnd)
-    time.sleep(0.1)
-    return True
-
-def is_window_foreground(hwnd):
-    return user32.GetForegroundWindow() == hwnd
-
-# ========== 核心发送函数 ==========
-def send_message(msg, open_chat_each=True, turbo=False):
-    try:
-        pyperclip.copy(msg)
-        if not turbo: time.sleep(0.05)
-
-        if open_chat_each:
-            send_key(ord('T'), True)
-            if not turbo: time.sleep(0.05)
-            send_key(ord('T'), False)
-            if not turbo: time.sleep(0.05)
-
-        send_ctrl_v(turbo)  # 传递 turbo 参数
-
-        send_key(0x0D, True)   # Enter 按下
-        if not turbo: time.sleep(0.02)
-        send_key(0x0D, False)  # Enter 释放
-        if not turbo: time.sleep(0.02)
-
-        return True
-    except Exception as e:
-        print(f"[错误] 发送失败: {e}")
-        return False
-
-# ========== 配置管理（保持不变） ==========
+# ========== 配置管理 ==========
 PROFILES_DIR = "profiles"
 
 def ensure_profiles_dir():
@@ -224,7 +135,6 @@ def view_profiles():
         else:
             print(f"  {i}. {f} (加载失败)")
 
-# ========== 配置文件管理菜单 ==========
 def config_menu():
     while True:
         print("\n" + "=" * 40)
@@ -423,19 +333,30 @@ def broadcast_loop(messages, selected_window, interval_min, interval_max,
         print("🔄 自动激活窗口已启用。")
     print("按 Ctrl+Alt+Q 可随时停止广播。")
 
+    # 设置 pyautogui 的全局延迟
+    pyautogui.PAUSE = 0 if turbo else 0.02
+
+    # 注册热键
     keyboard.add_hotkey('ctrl+alt+q', on_hotkey)
     print("[热键] Ctrl+Alt+Q 已注册")
 
     idx = 0
+    chat_already_open = False
     try:
         while not stop_flag:
+            # 激活窗口
             if not auto_activate:
-                if not is_window_foreground(selected_window._hWnd):
+                # 检查当前前台窗口是否为目标窗口
+                active = gw.getActiveWindow()
+                if not active or active._hWnd != selected_window._hWnd:
                     print("[提示] 当前前台窗口不是目标窗口，请手动点击游戏窗口使其激活，等待2秒...")
                     time.sleep(2)
                     continue
             else:
-                if not activate_window(selected_window._hWnd):
+                try:
+                    selected_window.activate()
+                    time.sleep(0.05 if not turbo else 0)
+                except:
                     print("[警告] 激活窗口失败，等待2秒...")
                     time.sleep(2)
                     continue
@@ -443,14 +364,30 @@ def broadcast_loop(messages, selected_window, interval_min, interval_max,
             msg = messages[idx % len(messages)]
             idx += 1
 
-            ok = send_message(msg, open_chat_each, turbo)
-            if ok:
+            # 发送消息
+            try:
+                pyperclip.copy(msg)
+                time.sleep(0.01 if not turbo else 0)
+
+                if open_chat_each:
+                    pyautogui.press('t')
+                    time.sleep(0.02 if not turbo else 0)
+                else:
+                    if not chat_already_open:
+                        pyautogui.press('t')
+                        time.sleep(0.02 if not turbo else 0)
+                        chat_already_open = True
+
+                pyautogui.hotkey('ctrl', 'v')
+                time.sleep(0.01 if not turbo else 0)
+                pyautogui.press('enter')
                 print(f"[发送] {msg}")
-            else:
-                print("[警告] 发送失败，等待2秒...")
+            except Exception as e:
+                print(f"[错误] 发送失败: {e}")
                 time.sleep(2)
                 continue
 
+            # 等待间隔
             wait = random.uniform(interval_min, interval_max)
             print(f"[等待] 下次发送将在 {wait:.1f} 秒后")
             remain = wait
@@ -510,4 +447,4 @@ def main():
             print("[错误] 无效选项，请重新输入。")
 
 if __name__ == "__main__":
-    main() 
+    main()
